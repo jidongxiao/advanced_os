@@ -52,7 +52,7 @@ int main(int argc, char *argv[])
     }
 
     snprintf(path, sizeof(path),
-             "/sys/bus/pci/devices/%s/config", argv[1]);
+         "/sys/bus/pci/devices/0000:%s/config", argv[1]);
 
     fd = open(path, O_RDONLY);
     if (fd < 0) {
