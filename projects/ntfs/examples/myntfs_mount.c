@@ -43,5 +43,16 @@ static struct file_system_type myntfs_type = {
 	.fs_flags = FS_REQUIRES_DEV,
 };
 
-module_filesystem(myntfs_type);
+static int __init myntfs_init(void)
+{
+	return register_filesystem(&myntfs_type);
+}
+
+static void __exit myntfs_exit(void)
+{
+	unregister_filesystem(&myntfs_type);
+}
+
+module_init(myntfs_init);
+module_exit(myntfs_exit);
 MODULE_LICENSE("GPL");
