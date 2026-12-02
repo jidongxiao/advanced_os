@@ -20,7 +20,7 @@ Investigate the two NICs configured in your VM and answer the following question
 
 1. What are the PCI bus addresses of your two Ethernet controllers?
 
-2. Do your two Ethernet controllers have the same Vendor ID, Device ID, and Revision ID? Record the values and identify any differences you find.
+2. Do your two Ethernet controllers have the same Vendor ID, Device ID?
 
 3. What kernel driver is currently managing each Ethernet controller? Are both devices using the same driver?
 
