@@ -43,5 +43,5 @@ Your submission must provide sufficient evidence to verify that you performed th
 
 ---
 
-**Due Date:** December 10, 2026, at 11:59 PM.
+**Due Date:** December 10, 2026, at 11:59 PM.   
 **Grading:** Each lab is worth a maximum of 5 points. Late submissions will be accepted within 3 days after the deadline, with a 1-point penalty applied to the earned grade.
