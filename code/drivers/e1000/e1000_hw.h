@@ -26,7 +26,7 @@
 #define E1000_MDIC_READY      (1U << 28)
 #define E1000_MDIC_ERROR      (1U << 30)
 
-#define E1000_PHY_ADDR        0
+#define E1000_PHY_ADDR        1
 #define E1000_PHY_CTRL        0
 #define E1000_PHY_STATUS      1
 #define E1000_PHY_ID1         2
