@@ -1,7 +1,9 @@
+
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
 #include <linux/io.h>
+#include <linux/delay.h>
 
 /* Intel 82540EM Gigabit Ethernet Controller */
 #define E1000_VENDOR_ID 0x8086
@@ -10,7 +12,11 @@
 /* e1000 register offsets relative to BAR0 */
 #define E1000_REG_CTRL    0x0000
 #define E1000_REG_STATUS  0x0008
+#define E1000_REG_ICR     0x00C0
 #define E1000_REG_IMC     0x00D8
+
+/* CTRL register bits */
+#define E1000_CTRL_RST    (1U << 26)
 
 /* Per-device data */
 struct e1000_adapter {
@@ -30,6 +36,63 @@ static inline void e1000_write_reg(struct e1000_adapter *adapter,
                                    u32 value)
 {
     writel(value, adapter->hw_addr + reg);
+}
+
+/*
+ * Reset the e1000 controller.
+ *
+ * The CTRL.RST bit is self-clearing. Poll the register
+ * until the hardware indicates that the reset has completed.
+ */
+static int e1000_reset_hw(struct pci_dev *pdev,
+                          struct e1000_adapter *adapter)
+{
+    u32 ctrl;
+    int i;
+
+    dev_info(&pdev->dev, "Starting hardware reset\n");
+
+    /* Mask all device interrupts */
+    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
+
+    /* Clear any pending interrupt causes */
+    e1000_read_reg(adapter, E1000_REG_ICR);
+
+    /* Set the CTRL.RST bit to initiate a reset */
+    ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
+    e1000_write_reg(adapter, E1000_REG_CTRL,
+                    ctrl | E1000_CTRL_RST);
+
+    /* Flush the posted MMIO write */
+    e1000_read_reg(adapter, E1000_REG_CTRL);
+
+    /* Allow the hardware time to begin resetting */
+    msleep(5);
+
+    /* Wait for the hardware to clear the reset bit */
+    for (i = 0; i < 1000; i++) {
+        ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
+
+        if (!(ctrl & E1000_CTRL_RST))
+            break;
+
+        udelay(10);
+    }
+
+    if (ctrl & E1000_CTRL_RST) {
+        dev_err(&pdev->dev, "Hardware reset timed out\n");
+        return -ETIMEDOUT;
+    }
+
+    /* Mask interrupts again after the reset */
+    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
+
+    /* Clear any pending interrupt causes after reset */
+    e1000_read_reg(adapter, E1000_REG_ICR);
+
+    dev_info(&pdev->dev, "Hardware reset completed\n");
+
+    return 0;
 }
 
 /*
@@ -129,19 +192,25 @@ static int e1000_probe(struct pci_dev *pdev,
              adapter->hw_addr,
              (unsigned long long)bar_size);
 
-    /* Read the CTRL register */
+    /* Initialize the hardware */
+    err = e1000_reset_hw(pdev, adapter);
+    if (err)
+        goto err_unmap;
+
+    /* Read registers after reset */
     ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
-    dev_info(&pdev->dev, "CTRL register: 0x%08x\n", ctrl);
-
-    /* Read the STATUS register */
     status = e1000_read_reg(adapter, E1000_REG_STATUS);
-    dev_info(&pdev->dev, "STATUS register: 0x%08x\n", status);
 
-    /* Mask all device interrupts */
-    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
-    dev_info(&pdev->dev, "All device interrupts masked\n");
+    dev_info(&pdev->dev, "CTRL register after reset: 0x%08x\n",
+             ctrl);
+    dev_info(&pdev->dev, "STATUS register after reset: 0x%08x\n",
+             status);
 
     return 0;
+
+err_unmap:
+    pci_set_drvdata(pdev, NULL);
+    pci_iounmap(pdev, adapter->hw_addr);
 
 err_free_adapter:
     kfree(adapter);
