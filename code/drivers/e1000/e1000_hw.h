@@ -13,6 +13,8 @@
 #define E1000_REG_IMC     0x00D8
 
 #define E1000_CTRL_RST    (1U << 26)
+#define E1000_CTRL_SLU    (1U << 6)
+#define E1000_STATUS_LU   (1U << 1)
 
 /* Per-device data */
 struct e1000_adapter {
