@@ -28,6 +28,7 @@ Example:
 git add code/drivers/e1000/
 git commit -m "Add e1000 PCI driver skeleton (Step 1)"
 git tag e1000-step1
+git push origin main --tags
 ```
 
 For subsequent milestones, use corresponding commit messages and tags:
@@ -59,6 +60,92 @@ The driver is developed and tested in a Linux virtual machine with two Intel 825
 | `0000:00:08.0` | Experimental NIC; used for testing `my_e1000`. |
 
 **Important:** Only bind `my_e1000` to the experimental NIC (`0000:00:08.0`). Do not disturb the management NIC.
+
+## Testing the Driver
+
+Run the following commands inside the Linux VM from the `e1000` driver directory.
+
+### 1. Compile the driver
+
+```bash
+make
+```
+
+### 2. Load the kernel module
+
+```bash
+sudo insmod e1000_main.ko
+```
+
+### 3. Bind the experimental NIC to our driver
+
+Set the driver override:
+
+```bash
+echo my_e1000 | sudo tee \
+  /sys/bus/pci/devices/0000:00:08.0/driver_override
+```
+
+Unbind the NIC from the original `e1000` driver:
+
+```bash
+echo 0000:00:08.0 | sudo tee \
+  /sys/bus/pci/drivers/e1000/unbind
+```
+
+Bind it to our driver:
+
+```bash
+echo 0000:00:08.0 | sudo tee \
+  /sys/bus/pci/drivers/my_e1000/bind
+```
+
+### 4. Verify the driver binding and kernel messages
+
+Check which driver manages the experimental NIC:
+
+```bash
+lspci -k -s 00:08.0
+```
+
+Check the driver's messages:
+
+```bash
+sudo dmesg | tail -n 15
+```
+
+### 5. Unbind the experimental NIC
+
+```bash
+echo 0000:00:08.0 | sudo tee \
+  /sys/bus/pci/drivers/my_e1000/unbind
+```
+
+This invokes the driver's `remove()` callback.
+
+### 6. Restore the original driver
+
+Clear the driver override:
+
+```bash
+echo "" | sudo tee \
+  /sys/bus/pci/devices/0000:00:08.0/driver_override
+```
+
+Bind the NIC back to the original driver:
+
+```bash
+echo 0000:00:08.0 | sudo tee \
+  /sys/bus/pci/drivers/e1000/bind
+```
+
+### 7. Unload our kernel module
+
+```bash
+sudo rmmod e1000_main
+```
+
+**Important:** Always restore the experimental NIC to the original `e1000` driver before unloading our module. Keep the management NIC (`0000:00:03.0`) untouched.
 
 ## References
 
