@@ -297,6 +297,16 @@ int e1000_tx_test(struct pci_dev *pdev,
             "TX test timed out; descriptor status=0x%02x\n",
             READ_ONCE(desc->status));
 
+    dev_err(&pdev->dev,
+        "TX registers: TDH=%u, TDT=%u, TCTL=0x%08x\n",
+        e1000_read_reg(adapter, E1000_REG_TDH),
+        e1000_read_reg(adapter, E1000_REG_TDT),
+        e1000_read_reg(adapter, E1000_REG_TCTL));
+
+    dev_err(&pdev->dev,
+        "Device registers: STATUS=0x%08x, CTRL=0x%08x\n",
+        e1000_read_reg(adapter, E1000_REG_STATUS),
+        e1000_read_reg(adapter, E1000_REG_CTRL));
     return -ETIMEDOUT;
 }
 
