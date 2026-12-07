@@ -1,9 +1,19 @@
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/slab.h>
 
 /* Intel 82540EM Gigabit Ethernet Controller */
 #define E1000_VENDOR_ID 0x8086
 #define E1000_DEVICE_ID 0x100e
+
+/*
+ * Per-device data.
+ *
+ * hw_addr stores the kernel virtual address mapped from BAR0.
+ */
+struct e1000_adapter {
+    void __iomem *hw_addr;
+};
 
 /*
  * This educational driver supports only the Intel 82540EM.
@@ -23,6 +33,8 @@ MODULE_DEVICE_TABLE(pci, e1000_id_table);
 static int e1000_probe(struct pci_dev *pdev,
                        const struct pci_device_id *id)
 {
+    struct e1000_adapter *adapter;
+    resource_size_t bar_size;
     int err;
     int bar;
 
@@ -60,7 +72,51 @@ static int e1000_probe(struct pci_dev *pdev,
                  (unsigned long long)pci_resource_len(pdev, bar));
     }
 
+    /* BAR0 must be an MMIO region */
+    if (!(pci_resource_flags(pdev, 0) & IORESOURCE_MEM)) {
+        dev_err(&pdev->dev, "BAR0 is not an MMIO region\n");
+        err = -ENODEV;
+        goto err_release_regions;
+    }
+
+    bar_size = pci_resource_len(pdev, 0);
+    if (bar_size == 0) {
+        dev_err(&pdev->dev, "BAR0 has zero length\n");
+        err = -ENODEV;
+        goto err_release_regions;
+    }
+
+    /* Allocate per-device data */
+    adapter = kzalloc(sizeof(*adapter), GFP_KERNEL);
+    if (!adapter) {
+        dev_err(&pdev->dev, "Failed to allocate adapter structure\n");
+        err = -ENOMEM;
+        goto err_release_regions;
+    }
+
+    /* Map BAR0 into the kernel virtual address space */
+    adapter->hw_addr = pci_iomap(pdev, 0, 0);
+    if (!adapter->hw_addr) {
+        dev_err(&pdev->dev, "Failed to map BAR0\n");
+        err = -ENOMEM;
+        goto err_free_adapter;
+    }
+
+    /* Save per-device data for use in remove() */
+    pci_set_drvdata(pdev, adapter);
+
+    dev_info(&pdev->dev,
+             "BAR0 mapped: virtual address=%p, size=%#llx\n",
+             adapter->hw_addr,
+             (unsigned long long)bar_size);
+
     return 0;
+
+err_free_adapter:
+    kfree(adapter);
+
+err_release_regions:
+    pci_release_regions(pdev);
 
 err_disable:
     pci_disable_device(pdev);
@@ -70,16 +126,26 @@ err_disable:
 /* Called when the device is removed or unbound */
 static void e1000_remove(struct pci_dev *pdev)
 {
+    struct e1000_adapter *adapter = pci_get_drvdata(pdev);
+
     dev_info(&pdev->dev,
              "e1000_remove() called for device %s\n",
              pci_name(pdev));
+
+    if (adapter) {
+        /* Unmap BAR0 */
+        if (adapter->hw_addr)
+            pci_iounmap(pdev, adapter->hw_addr);
+
+        kfree(adapter);
+        pci_set_drvdata(pdev, NULL);
+    }
 
     /* Release PCI resources and disable the device */
     pci_release_regions(pdev);
     pci_disable_device(pdev);
 }
 
-/* PCI driver definition */
 static struct pci_driver e1000_driver = {
     .name     = "my_e1000",
     .id_table = e1000_id_table,
