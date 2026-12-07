@@ -1,106 +1,18 @@
-
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
-#include <linux/delay.h>
+
+#include "e1000_hw.h"
+#include "e1000_tx.h"
 
 /* Intel 82540EM Gigabit Ethernet Controller */
 #define E1000_VENDOR_ID 0x8086
 #define E1000_DEVICE_ID 0x100e
 
-/* e1000 register offsets relative to BAR0 */
-#define E1000_REG_CTRL    0x0000
-#define E1000_REG_STATUS  0x0008
-#define E1000_REG_ICR     0x00C0
-#define E1000_REG_IMC     0x00D8
-
-/* CTRL register bits */
-#define E1000_CTRL_RST    (1U << 26)
-
-/* Per-device data */
-struct e1000_adapter {
-    void __iomem *hw_addr;
-};
-
-/* Read a 32-bit e1000 register */
-static inline u32 e1000_read_reg(struct e1000_adapter *adapter,
-                                 u32 reg)
-{
-    return readl(adapter->hw_addr + reg);
-}
-
-/* Write a 32-bit e1000 register */
-static inline void e1000_write_reg(struct e1000_adapter *adapter,
-                                   u32 reg,
-                                   u32 value)
-{
-    writel(value, adapter->hw_addr + reg);
-}
-
-/*
- * Reset the e1000 controller.
- *
- * The CTRL.RST bit is self-clearing. Poll the register
- * until the hardware indicates that the reset has completed.
- */
-static int e1000_reset_hw(struct pci_dev *pdev,
-                          struct e1000_adapter *adapter)
-{
-    u32 ctrl;
-    int i;
-
-    dev_info(&pdev->dev, "Starting hardware reset\n");
-
-    /* Mask all device interrupts */
-    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* Clear any pending interrupt causes */
-    e1000_read_reg(adapter, E1000_REG_ICR);
-
-    /* Set the CTRL.RST bit to initiate a reset */
-    ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
-    e1000_write_reg(adapter, E1000_REG_CTRL,
-                    ctrl | E1000_CTRL_RST);
-
-    /* Flush the posted MMIO write */
-    e1000_read_reg(adapter, E1000_REG_CTRL);
-
-    /* Allow the hardware time to begin resetting */
-    msleep(5);
-
-    /* Wait for the hardware to clear the reset bit */
-    for (i = 0; i < 1000; i++) {
-        ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
-
-        if (!(ctrl & E1000_CTRL_RST))
-            break;
-
-        udelay(10);
-    }
-
-    if (ctrl & E1000_CTRL_RST) {
-        dev_err(&pdev->dev, "Hardware reset timed out\n");
-        return -ETIMEDOUT;
-    }
-
-    /* Mask interrupts again after the reset */
-    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* Clear any pending interrupt causes after reset */
-    e1000_read_reg(adapter, E1000_REG_ICR);
-
-    dev_info(&pdev->dev, "Hardware reset completed\n");
-
-    return 0;
-}
-
 /*
  * This educational driver supports only the Intel 82540EM.
- *
- * The real Linux e1000 driver supports multiple Intel Ethernet controllers.
- * See drivers/net/ethernet/intel/e1000/e1000_main.c
- * in the Linux kernel source for its complete PCI device ID table.
  */
 static const struct pci_device_id e1000_id_table[] = {
     { PCI_DEVICE(E1000_VENDOR_ID, E1000_DEVICE_ID) },
@@ -138,7 +50,7 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_disable;
     }
 
-    /* Display the resources assigned to the PCI device */
+    /* Display the PCI resources */
     for (bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
         unsigned long flags = pci_resource_flags(pdev, bar);
 
@@ -171,12 +83,13 @@ static int e1000_probe(struct pci_dev *pdev,
     /* Allocate per-device data */
     adapter = kzalloc(sizeof(*adapter), GFP_KERNEL);
     if (!adapter) {
-        dev_err(&pdev->dev, "Failed to allocate adapter structure\n");
+        dev_err(&pdev->dev,
+                "Failed to allocate adapter structure\n");
         err = -ENOMEM;
         goto err_release_regions;
     }
 
-    /* Map BAR0 into the kernel virtual address space */
+    /* Map BAR0 */
     adapter->hw_addr = pci_iomap(pdev, 0, 0);
     if (!adapter->hw_addr) {
         dev_err(&pdev->dev, "Failed to map BAR0\n");
@@ -184,7 +97,6 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_free_adapter;
     }
 
-    /* Save per-device data */
     pci_set_drvdata(pdev, adapter);
 
     dev_info(&pdev->dev,
@@ -192,21 +104,53 @@ static int e1000_probe(struct pci_dev *pdev,
              adapter->hw_addr,
              (unsigned long long)bar_size);
 
-    /* Initialize the hardware */
+    /*
+     * Configure DMA addressing.
+     * Try 64-bit DMA first, then fall back to 32-bit.
+     */
+    err = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+    if (err) {
+        dev_info(&pdev->dev,
+                 "64-bit DMA unavailable; trying 32-bit DMA\n");
+
+        err = dma_set_mask_and_coherent(&pdev->dev,
+                                        DMA_BIT_MASK(32));
+        if (err) {
+            dev_err(&pdev->dev,
+                    "No suitable DMA addressing capability\n");
+            goto err_unmap;
+        }
+    }
+
+    /* Allow the device to initiate PCI bus-master DMA */
+    pci_set_master(pdev);
+
+    /* Reset the hardware */
     err = e1000_reset_hw(pdev, adapter);
     if (err)
-        goto err_unmap;
+        goto err_clear_master;
 
-    /* Read registers after reset */
+    /* Initialize the transmit descriptor ring */
+    err = e1000_tx_init(pdev, adapter);
+    if (err)
+        goto err_clear_master;
+
+    /* Read registers after initialization */
     ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
     status = e1000_read_reg(adapter, E1000_REG_STATUS);
 
-    dev_info(&pdev->dev, "CTRL register after reset: 0x%08x\n",
+    dev_info(&pdev->dev,
+             "CTRL register after initialization: 0x%08x\n",
              ctrl);
-    dev_info(&pdev->dev, "STATUS register after reset: 0x%08x\n",
+
+    dev_info(&pdev->dev,
+             "STATUS register after initialization: 0x%08x\n",
              status);
 
     return 0;
+
+err_clear_master:
+    pci_clear_master(pdev);
 
 err_unmap:
     pci_set_drvdata(pdev, NULL);
@@ -233,6 +177,12 @@ static void e1000_remove(struct pci_dev *pdev)
              pci_name(pdev));
 
     if (adapter) {
+        /* Release TX DMA resources */
+        e1000_tx_cleanup(pdev, adapter);
+
+        /* Disable PCI bus mastering */
+        pci_clear_master(pdev);
+
         /* Unmap BAR0 */
         if (adapter->hw_addr)
             pci_iounmap(pdev, adapter->hw_addr);
@@ -241,7 +191,6 @@ static void e1000_remove(struct pci_dev *pdev)
         pci_set_drvdata(pdev, NULL);
     }
 
-    /* Release PCI resources and disable the device */
     pci_release_regions(pdev);
     pci_disable_device(pdev);
 }
