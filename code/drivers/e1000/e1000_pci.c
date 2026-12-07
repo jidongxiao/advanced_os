@@ -105,22 +105,23 @@ static int e1000_probe(struct pci_dev *pdev,
              (unsigned long long)bar_size);
 
     /*
-     * Configure DMA addressing.
-     * Try 64-bit DMA first, then fall back to 32-bit.
-     */
-    err = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+    * This 82540EM uses conventional PCI, not PCI-X.
+    *
+    * Restrict DMA addresses to 32 bits. The Linux e1000
+    * driver also uses this restriction for non-PCI-X
+    * adapters because some 32-bit adapters can hang
+    * when given 64-bit DMA addresses.
+    */
+    err = dma_set_mask_and_coherent(&pdev->dev,
+                                DMA_BIT_MASK(32));
     if (err) {
-        dev_info(&pdev->dev,
-                 "64-bit DMA unavailable; trying 32-bit DMA\n");
-
-        err = dma_set_mask_and_coherent(&pdev->dev,
-                                        DMA_BIT_MASK(32));
-        if (err) {
-            dev_err(&pdev->dev,
-                    "No suitable DMA addressing capability\n");
-            goto err_unmap;
-        }
+        dev_err(&pdev->dev,
+            "Failed to configure 32-bit DMA addressing\n");
+        goto err_unmap;
     }
+
+    dev_info(&pdev->dev,
+         "Configured 32-bit DMA addressing\n");
 
     /* Allow the device to initiate PCI bus-master DMA */
     pci_set_master(pdev);
