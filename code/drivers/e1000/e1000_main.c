@@ -23,11 +23,48 @@ MODULE_DEVICE_TABLE(pci, e1000_id_table);
 static int e1000_probe(struct pci_dev *pdev,
                        const struct pci_device_id *id)
 {
+    int err;
+    int bar;
+
     dev_info(&pdev->dev,
              "e1000_probe() called for device %s\n",
              pci_name(pdev));
 
+    /* Enable the PCI device */
+    err = pci_enable_device(pdev);
+    if (err) {
+        dev_err(&pdev->dev, "Failed to enable PCI device\n");
+        return err;
+    }
+
+    /* Request ownership of the PCI resources */
+    err = pci_request_regions(pdev, "my_e1000");
+    if (err) {
+        dev_err(&pdev->dev, "Failed to request PCI regions\n");
+        goto err_disable;
+    }
+
+    /* Display the resources assigned to the PCI device */
+    for (bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
+        unsigned long flags = pci_resource_flags(pdev, bar);
+
+        if (!(flags & (IORESOURCE_MEM | IORESOURCE_IO)))
+            continue;
+
+        dev_info(&pdev->dev,
+                 "BAR%d: %s, start=%#llx, end=%#llx, size=%#llx\n",
+                 bar,
+                 (flags & IORESOURCE_MEM) ? "MMIO" : "I/O",
+                 (unsigned long long)pci_resource_start(pdev, bar),
+                 (unsigned long long)pci_resource_end(pdev, bar),
+                 (unsigned long long)pci_resource_len(pdev, bar));
+    }
+
     return 0;
+
+err_disable:
+    pci_disable_device(pdev);
+    return err;
 }
 
 /* Called when the device is removed or unbound */
@@ -36,6 +73,10 @@ static void e1000_remove(struct pci_dev *pdev)
     dev_info(&pdev->dev,
              "e1000_remove() called for device %s\n",
              pci_name(pdev));
+
+    /* Release PCI resources and disable the device */
+    pci_release_regions(pdev);
+    pci_disable_device(pdev);
 }
 
 /* PCI driver definition */
