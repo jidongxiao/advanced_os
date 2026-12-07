@@ -133,7 +133,12 @@ static int e1000_probe(struct pci_dev *pdev,
     /* Initialize the transmit descriptor ring */
     err = e1000_tx_init(pdev, adapter);
     if (err)
-        goto err_clear_master;
+        goto err_tx_cleanup;
+
+    /* Transmit one test Ethernet frame */
+    err = e1000_tx_test(pdev, adapter);
+    if (err)
+        goto err_tx_cleanup;
 
     /* Read registers after initialization */
     ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
@@ -148,6 +153,9 @@ static int e1000_probe(struct pci_dev *pdev,
              status);
 
     return 0;
+
+err_tx_cleanup:
+    e1000_tx_cleanup(pdev, adapter);
 
 err_clear_master:
     pci_clear_master(pdev);

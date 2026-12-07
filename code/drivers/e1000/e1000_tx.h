@@ -23,11 +23,19 @@ struct e1000_tx_ring {
     struct e1000_tx_desc *desc;
     dma_addr_t dma;
     unsigned int count;
+
+    /* Test packet buffer */
+    u8 *buffer;
+    dma_addr_t buffer_dma;
+    size_t buffer_size;
 };
 
 struct e1000_adapter;
 
 int e1000_tx_init(struct pci_dev *pdev,
+                  struct e1000_adapter *adapter);
+
+int e1000_tx_test(struct pci_dev *pdev,
                   struct e1000_adapter *adapter);
 
 void e1000_tx_cleanup(struct pci_dev *pdev,
