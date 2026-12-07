@@ -36,21 +36,18 @@ static int e1000_probe(struct pci_dev *pdev,
              "e1000_probe() called for device %s\n",
              pci_name(pdev));
 
-    /* Enable the PCI device */
     err = pci_enable_device(pdev);
     if (err) {
         dev_err(&pdev->dev, "Failed to enable PCI device\n");
         return err;
     }
 
-    /* Request ownership of the PCI resources */
     err = pci_request_regions(pdev, "my_e1000");
     if (err) {
         dev_err(&pdev->dev, "Failed to request PCI regions\n");
         goto err_disable;
     }
 
-    /* Display the PCI resources */
     for (bar = 0; bar < PCI_STD_NUM_BARS; bar++) {
         unsigned long flags = pci_resource_flags(pdev, bar);
 
@@ -66,7 +63,6 @@ static int e1000_probe(struct pci_dev *pdev,
                  (unsigned long long)pci_resource_len(pdev, bar));
     }
 
-    /* BAR0 must be an MMIO region */
     if (!(pci_resource_flags(pdev, 0) & IORESOURCE_MEM)) {
         dev_err(&pdev->dev, "BAR0 is not an MMIO region\n");
         err = -ENODEV;
@@ -80,7 +76,6 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_release_regions;
     }
 
-    /* Allocate per-device data */
     adapter = kzalloc(sizeof(*adapter), GFP_KERNEL);
     if (!adapter) {
         dev_err(&pdev->dev,
@@ -89,7 +84,6 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_release_regions;
     }
 
-    /* Map BAR0: MMIO register space */
     adapter->hw_addr = pci_iomap(pdev, 0, 0);
     if (!adapter->hw_addr) {
         dev_err(&pdev->dev, "Failed to map BAR0\n");
@@ -106,9 +100,8 @@ static int e1000_probe(struct pci_dev *pdev,
 
     /*
      * BAR2 provides the I/O-mapped register interface.
-     *
-     * The first 4 bytes are the register address port.
-     * The next 4 bytes are the register data port.
+     * The first 4 bytes are the register address port;
+     * the next 4 bytes are the register data port.
      */
     if (!(pci_resource_flags(pdev, 2) & IORESOURCE_IO) ||
         pci_resource_len(pdev, 2) < 8) {
@@ -131,58 +124,44 @@ static int e1000_probe(struct pci_dev *pdev,
              adapter->io_addr);
 
     /*
-     * This 82540EM uses conventional PCI, not PCI-X.
-     *
-     * Restrict DMA addresses to 32 bits. The Linux e1000
-     * driver also uses this restriction for non-PCI-X
-     * adapters because some 32-bit adapters can hang
-     * when given 64-bit DMA addresses.
+     * The 82540EM is a conventional PCI adapter.
+     * Restrict DMA addresses to 32 bits.
      */
-    err = dma_set_mask_and_coherent(&pdev->dev,
-                                    DMA_BIT_MASK(32));
+    err = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
     if (err) {
         dev_err(&pdev->dev,
                 "Failed to configure 32-bit DMA addressing\n");
         goto err_unmap;
     }
 
-    dev_info(&pdev->dev,
-             "Configured 32-bit DMA addressing\n");
+    dev_info(&pdev->dev, "Configured 32-bit DMA addressing\n");
 
-    /* Allow the device to initiate PCI bus-master DMA */
     pci_set_master(pdev);
 
-    /* Reset the hardware */
     err = e1000_reset_hw(pdev, adapter);
     if (err)
         goto err_clear_master;
 
-    /* Initialize the transmit descriptor ring */
-    err = e1000_tx_init(pdev, adapter);
+    /*
+     * This checkpoint tests PHY register access only.
+     * It deliberately does not initialize the TX ring or
+     * transmit the test frame; those steps remain for later.
+     */
+    err = e1000_phy_identify(pdev, adapter);
     if (err)
-        goto err_tx_cleanup;
+        goto err_clear_master;
 
-    /* Transmit one test Ethernet frame */
-    err = e1000_tx_test(pdev, adapter);
-    if (err)
-        goto err_tx_cleanup;
-
-    /* Read registers after initialization */
     ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
     status = e1000_read_reg(adapter, E1000_REG_STATUS);
 
     dev_info(&pdev->dev,
-             "CTRL register after initialization: 0x%08x\n",
-             ctrl);
-
+             "PHY register-access test completed\n");
     dev_info(&pdev->dev,
-             "STATUS register after initialization: 0x%08x\n",
-             status);
+             "CTRL register after PHY test: 0x%08x\n", ctrl);
+    dev_info(&pdev->dev,
+             "STATUS register after PHY test: 0x%08x\n", status);
 
     return 0;
-
-err_tx_cleanup:
-    e1000_tx_cleanup(pdev, adapter);
 
 err_clear_master:
     pci_clear_master(pdev);
@@ -217,17 +196,12 @@ static void e1000_remove(struct pci_dev *pdev)
              pci_name(pdev));
 
     if (adapter) {
-        /* Release TX DMA resources */
         e1000_tx_cleanup(pdev, adapter);
-
-        /* Disable PCI bus mastering */
         pci_clear_master(pdev);
 
-        /* Unmap BAR2 I/O resource */
         if (adapter->io_addr)
             pci_iounmap(pdev, adapter->io_addr);
 
-        /* Unmap BAR0 MMIO resource */
         if (adapter->hw_addr)
             pci_iounmap(pdev, adapter->hw_addr);
 
