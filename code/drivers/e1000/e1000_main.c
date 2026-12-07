@@ -1,19 +1,36 @@
 #include <linux/module.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
+#include <linux/io.h>
 
 /* Intel 82540EM Gigabit Ethernet Controller */
 #define E1000_VENDOR_ID 0x8086
 #define E1000_DEVICE_ID 0x100e
 
-/*
- * Per-device data.
- *
- * hw_addr stores the kernel virtual address mapped from BAR0.
- */
+/* e1000 register offsets relative to BAR0 */
+#define E1000_REG_CTRL    0x0000
+#define E1000_REG_STATUS  0x0008
+#define E1000_REG_IMC     0x00D8
+
+/* Per-device data */
 struct e1000_adapter {
     void __iomem *hw_addr;
 };
+
+/* Read a 32-bit e1000 register */
+static inline u32 e1000_read_reg(struct e1000_adapter *adapter,
+                                 u32 reg)
+{
+    return readl(adapter->hw_addr + reg);
+}
+
+/* Write a 32-bit e1000 register */
+static inline void e1000_write_reg(struct e1000_adapter *adapter,
+                                   u32 reg,
+                                   u32 value)
+{
+    writel(value, adapter->hw_addr + reg);
+}
 
 /*
  * This educational driver supports only the Intel 82540EM.
@@ -35,6 +52,8 @@ static int e1000_probe(struct pci_dev *pdev,
 {
     struct e1000_adapter *adapter;
     resource_size_t bar_size;
+    u32 ctrl;
+    u32 status;
     int err;
     int bar;
 
@@ -102,13 +121,25 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_free_adapter;
     }
 
-    /* Save per-device data for use in remove() */
+    /* Save per-device data */
     pci_set_drvdata(pdev, adapter);
 
     dev_info(&pdev->dev,
              "BAR0 mapped: virtual address=%p, size=%#llx\n",
              adapter->hw_addr,
              (unsigned long long)bar_size);
+
+    /* Read the CTRL register */
+    ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
+    dev_info(&pdev->dev, "CTRL register: 0x%08x\n", ctrl);
+
+    /* Read the STATUS register */
+    status = e1000_read_reg(adapter, E1000_REG_STATUS);
+    dev_info(&pdev->dev, "STATUS register: 0x%08x\n", status);
+
+    /* Mask all device interrupts */
+    e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
+    dev_info(&pdev->dev, "All device interrupts masked\n");
 
     return 0;
 
