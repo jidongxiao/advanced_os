@@ -19,18 +19,24 @@ void e1000_write_reg(struct e1000_adapter *adapter,
 }
 
 /*
+ * Write a register using the I/O-mapped register interface.
+ *
+ * BAR2 + 0: register address
+ * BAR2 + 4: register data
+ */
+static void e1000_write_reg_io(struct e1000_adapter *adapter,
+                               u32 reg,
+                               u32 value)
+{
+    iowrite32(reg, adapter->io_addr);
+    iowrite32(value, adapter->io_addr + 4);
+}
+
+/*
  * Reset the e1000 controller.
  *
- * This function:
- *   1. Masks device interrupts.
- *   2. Disables the transmit and receive units.
- *   3. Waits for outstanding transactions to complete.
- *   4. Initiates a global MAC reset.
- *   5. Waits for the reset bit to clear.
- *   6. Masks interrupts and clears pending causes again.
- *
- * The PCI configuration and bus mastering configuration are
- * not intentionally changed by this function.
+ * The Intel 82540EM requires I/O-mapped register access
+ * when issuing the global reset.
  */
 int e1000_reset_hw(struct pci_dev *pdev,
                    struct e1000_adapter *adapter)
@@ -38,11 +44,8 @@ int e1000_reset_hw(struct pci_dev *pdev,
     u32 ctrl;
     int i;
 
-    /* Register offsets used by the reset sequence. */
     #define E1000_REG_RCTL  0x0100
     #define E1000_REG_TCTL  0x0400
-
-    /* TCTL.PSP: Pad Short Packets. */
     #define E1000_TCTL_PSP  (1U << 3)
 
     dev_info(&pdev->dev, "Starting hardware reset\n");
@@ -51,42 +54,46 @@ int e1000_reset_hw(struct pci_dev *pdev,
      * Step 1: Mask all device interrupts.
      */
     e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* Clear pending interrupt causes. */
     e1000_read_reg(adapter, E1000_REG_ICR);
 
     /*
      * Step 2: Disable receive and transmit units.
-     *
-     * RCTL = 0 disables the receive unit.
-     * TCTL.PSP is retained while TCTL.EN is cleared.
      */
     e1000_write_reg(adapter, E1000_REG_RCTL, 0);
-    e1000_write_reg(adapter, E1000_REG_TCTL, E1000_TCTL_PSP);
+    e1000_write_reg(adapter, E1000_REG_TCTL,
+                    E1000_TCTL_PSP);
 
     /* Flush posted MMIO writes. */
     e1000_read_reg(adapter, E1000_REG_STATUS);
 
     /*
-     * Step 3: Allow outstanding PCI transactions to complete.
+     * Step 3: Allow outstanding transactions to complete.
      */
     msleep(10);
 
     /*
-     * Step 4: Initiate a global MAC reset.
+     * Step 4: Read the current control register.
      */
     ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
 
-    e1000_write_reg(adapter, E1000_REG_CTRL,
-                    ctrl | E1000_CTRL_RST);
+    /*
+     * Step 5: Issue global reset through BAR2 I/O ports.
+     *
+     * This is the 82540EM-specific workaround.
+     * Do not issue this reset through the ordinary
+     * BAR0 MMIO write function.
+     */
+    dev_info(&pdev->dev,
+             "Issuing global reset through I/O-mapped registers\n");
 
-    /* Flush the posted reset write. */
-    e1000_read_reg(adapter, E1000_REG_CTRL);
+    e1000_write_reg_io(adapter,
+                       E1000_REG_CTRL,
+                       ctrl | E1000_CTRL_RST);
 
     /*
-     * Step 5: Wait for the hardware to clear CTRL.RST.
+     * Step 6: Wait for CTRL.RST to clear.
      *
-     * The bit is expected to clear automatically.
+     * Read CTRL through BAR0 MMIO.
      */
     for (i = 0; i < 1000; i++) {
         ctrl = e1000_read_reg(adapter, E1000_REG_CTRL);
@@ -98,19 +105,22 @@ int e1000_reset_hw(struct pci_dev *pdev,
     }
 
     if (ctrl & E1000_CTRL_RST) {
-        dev_err(&pdev->dev, "Hardware reset timed out\n");
+        dev_err(&pdev->dev,
+                "Hardware reset timed out\n");
         return -ETIMEDOUT;
     }
 
-    /* Allow the controller to finish post-reset initialization. */
-    msleep(10);
+    /*
+     * Step 7: Allow EEPROM reload and post-reset
+     * initialization to complete.
+     */
+    msleep(5);
 
     /*
-     * Step 6: Mask interrupts again after reset.
+     * Step 8: Mask interrupts again and clear
+     * pending interrupt causes.
      */
     e1000_write_reg(adapter, E1000_REG_IMC, 0xFFFFFFFF);
-
-    /* Clear any pending interrupt causes. */
     e1000_read_reg(adapter, E1000_REG_ICR);
 
     dev_info(&pdev->dev,

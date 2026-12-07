@@ -89,7 +89,7 @@ static int e1000_probe(struct pci_dev *pdev,
         goto err_release_regions;
     }
 
-    /* Map BAR0 */
+    /* Map BAR0: MMIO register space */
     adapter->hw_addr = pci_iomap(pdev, 0, 0);
     if (!adapter->hw_addr) {
         dev_err(&pdev->dev, "Failed to map BAR0\n");
@@ -105,23 +105,49 @@ static int e1000_probe(struct pci_dev *pdev,
              (unsigned long long)bar_size);
 
     /*
-    * This 82540EM uses conventional PCI, not PCI-X.
-    *
-    * Restrict DMA addresses to 32 bits. The Linux e1000
-    * driver also uses this restriction for non-PCI-X
-    * adapters because some 32-bit adapters can hang
-    * when given 64-bit DMA addresses.
-    */
-    err = dma_set_mask_and_coherent(&pdev->dev,
-                                DMA_BIT_MASK(32));
-    if (err) {
+     * BAR2 provides the I/O-mapped register interface.
+     *
+     * The first 4 bytes are the register address port.
+     * The next 4 bytes are the register data port.
+     */
+    if (!(pci_resource_flags(pdev, 2) & IORESOURCE_IO) ||
+        pci_resource_len(pdev, 2) < 8) {
         dev_err(&pdev->dev,
-            "Failed to configure 32-bit DMA addressing\n");
+                "BAR2 is not a valid 8-byte I/O resource\n");
+        err = -ENODEV;
+        goto err_unmap;
+    }
+
+    adapter->io_addr = pci_iomap(pdev, 2, 0);
+    if (!adapter->io_addr) {
+        dev_err(&pdev->dev,
+                "Failed to map BAR2 I/O resource\n");
+        err = -ENOMEM;
         goto err_unmap;
     }
 
     dev_info(&pdev->dev,
-         "Configured 32-bit DMA addressing\n");
+             "BAR2 I/O mapped: virtual address=%p\n",
+             adapter->io_addr);
+
+    /*
+     * This 82540EM uses conventional PCI, not PCI-X.
+     *
+     * Restrict DMA addresses to 32 bits. The Linux e1000
+     * driver also uses this restriction for non-PCI-X
+     * adapters because some 32-bit adapters can hang
+     * when given 64-bit DMA addresses.
+     */
+    err = dma_set_mask_and_coherent(&pdev->dev,
+                                    DMA_BIT_MASK(32));
+    if (err) {
+        dev_err(&pdev->dev,
+                "Failed to configure 32-bit DMA addressing\n");
+        goto err_unmap;
+    }
+
+    dev_info(&pdev->dev,
+             "Configured 32-bit DMA addressing\n");
 
     /* Allow the device to initiate PCI bus-master DMA */
     pci_set_master(pdev);
@@ -162,8 +188,13 @@ err_clear_master:
     pci_clear_master(pdev);
 
 err_unmap:
+    if (adapter->io_addr)
+        pci_iounmap(pdev, adapter->io_addr);
+
+    if (adapter->hw_addr)
+        pci_iounmap(pdev, adapter->hw_addr);
+
     pci_set_drvdata(pdev, NULL);
-    pci_iounmap(pdev, adapter->hw_addr);
 
 err_free_adapter:
     kfree(adapter);
@@ -192,7 +223,11 @@ static void e1000_remove(struct pci_dev *pdev)
         /* Disable PCI bus mastering */
         pci_clear_master(pdev);
 
-        /* Unmap BAR0 */
+        /* Unmap BAR2 I/O resource */
+        if (adapter->io_addr)
+            pci_iounmap(pdev, adapter->io_addr);
+
+        /* Unmap BAR0 MMIO resource */
         if (adapter->hw_addr)
             pci_iounmap(pdev, adapter->hw_addr);
 

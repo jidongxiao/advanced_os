@@ -19,6 +19,7 @@
 /* Per-device data */
 struct e1000_adapter {
     void __iomem *hw_addr;
+    void __iomem *io_addr;
     struct e1000_tx_ring tx_ring;
 };
 
